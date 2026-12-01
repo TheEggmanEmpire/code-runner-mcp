@@ -91,10 +91,12 @@ class Workspace {
   token(kind, exp = 0) { return signToken({ w: this.id, u: this.user, n: this.name, k: kind, e: exp }); }
 }
 
+// The raw values are the identity; cleaning is only for a readable directory name.
+const raw = (v, d) => { v = String(v == null ? "" : v).trim().slice(0, 256); return v || d; };
+export const workspaceUser = user => raw(user, "default");
+
 export function getWorkspace(user, name) {
-  // The raw values are the identity; cleaning is only for a readable directory name.
-  const raw = (v, d) => { v = String(v == null ? "" : v).trim().slice(0, 256); return v || d; };
-  user = raw(user, "default");
+  user = workspaceUser(user);
   name = raw(name, "main");
   const key = user + "\0" + name;
   let ws = cache.get(key);

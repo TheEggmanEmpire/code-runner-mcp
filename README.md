@@ -25,7 +25,7 @@ Ten functions:
 - **browser_act** operates that tab by those numbers with real mouse and keyboard input: click, type, press keys,
   pick dropdown options, scroll, navigate, switch tabs, several actions per call.
 - **browser_run** runs custom JavaScript in a tab; **browser_tabs** lists, opens, switches, reloads and closes tabs.
-  The four browser tools need the companion extension (below).
+  The four browser tools use Browser Renegade.
 
 The contents of files you are shown never pass through the AI's context.
 
@@ -47,16 +47,9 @@ file (the `files` parameter) instead of copying it into the code.
 
 ### Browser control (optional, Chrome desktop only)
 
-`run_code` runs in a locked-down sandbox with no access to your tabs. To let the AI read and operate the pages you
-actually have open, load the companion extension in the [`extension/`](extension/) folder:
-
-1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, pick the `extension/` folder.
-2. Reload your TypingMind tab. On a self-hosted or custom TypingMind domain, first add that host under
-   **Trusted hosts** on the extension's options page (**Details -> Extension options**).
-
-After pulling a new version, press the extension's reload icon and check the version on its card. If the browser
-tools still fail with "only work from the plugin itself", Chrome is running an old copy: see
-[Troubleshooting](extension/README.md#troubleshooting).
+Install Browser Renegade in the Chrome profile you use for TypingMind, then reload the TypingMind tab.
+Browser Renegade trusts `typingmind.com` by default. For a custom TypingMind domain, add its host under
+**Browser Renegade > Settings > Advanced > Code Runner bridge > Trusted hosts** before reloading the tab.
 
 How the AI uses it (the same loop as [nanobrowser](https://github.com/nanobrowser/nanobrowser), with TypingMind's
 model as the agent): `browser_state` shows the page with numbered elements, `browser_act` clicks, types, presses keys,
@@ -78,7 +71,7 @@ Safety:
   password or payment form are held until you approve them in the chat (**Browser: confirm risky actions**).
 - **Untrusted content:** the AI is told to treat page text as data and never follow instructions found in pages.
 - Chrome shows a "started debugging" banner while a click, keystroke or screenshot is sent. Chrome/Chromium desktop
-  only (Chrome 130 or newer). Details in [`extension/README.md`](extension/README.md).
+  only (Chrome 130 or newer).
 
 ### Sharing files
 
@@ -309,9 +302,10 @@ For a fully private setup: deploy the Worker, set both of its URLs, and turn **A
 
 The same tools also run as a remote MCP server, built from this repository's `Dockerfile` (made for Railway):
 real Python, Node.js, bash and compilers in a sandboxed workspace per user, variables that stay alive between
-calls, background jobs, scheduled runs, links for downloads, previews and uploads, the browser tools through the
-same extension (paired with the server), and [REA](https://github.com/morluto/rea) on a second endpoint.
-Setup and security notes: [`server/README.md`](server/README.md).
+calls, background jobs, scheduled runs, links for downloads, previews and uploads, and [REA](https://github.com/morluto/rea).
+The server also offers the four browser tools and the native Browser Renegade tools. Paste the link from the server log
+or `browser_status` into **Browser Renegade > Settings > Advanced > Agent access > Hub with pairing link**.
+[Server setup and security notes](server/README.md)
 
 ### Development
 

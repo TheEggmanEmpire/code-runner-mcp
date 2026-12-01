@@ -51,7 +51,8 @@ test('compact mode: two REA tools next to the Code Runner tools, and a small too
   const { tools } = await c.listTools();
   const names = tools.map(t => t.name);
   assert.deepEqual(names.filter(n => n.startsWith('rea_')), ['rea_find', 'rea_call']);
-  assert.equal(tools.length, 14);
+  assert.ok(names.includes("browser_status"));
+  assert.equal(tools.length, 15);
   assert.ok(JSON.stringify(tools).length < 40000, 'tool list is ' + JSON.stringify(tools).length + ' characters');
   assert.match(c.getInstructions() || '', /rea_find/);
   assert.equal((await fetch(`http://127.0.0.1:${port}/rea/mcp`)).status, 404);   // no second endpoint
@@ -125,7 +126,9 @@ test('with REA switched off only the Code Runner tools are listed', opts, async 
   try {
     await up(p2);
     const c = await client(p2);
-    assert.equal((await c.listTools()).tools.length, 12);
+    const { tools } = await c.listTools();
+    assert.ok(tools.some(({ name }) => name === "browser_status"));
+    assert.equal(tools.length, 13);
     const r = await c.callTool({ name: 'rea_call', arguments: { tool: 'binary_session' } });
     assert.ok(r.isError);
   } finally { off.kill('SIGTERM'); }

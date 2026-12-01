@@ -107,7 +107,7 @@ export const config = {
   // or "all". Empty: the tool is not listed. Chat is never offered (OmniRoute's own MCP does chat).
   omnirouteOps: parseOps(env.OMNIROUTE_ENDPOINTS),
 
-  // Browser bridge defaults (the extension's own lists always apply as well)
+  // Browser Renegade request defaults. Its browser-side permissions also apply.
   browserAllow: String(env.BROWSER_ALLOW_SITES || "").split(/[\s,;]+/).filter(Boolean),
   browserBlock: String(env.BROWSER_BLOCK_SITES || "").split(/[\s,;]+/).filter(Boolean),
   browserConfirm: flag(env.BROWSER_CONFIRM, true),

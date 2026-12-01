@@ -3816,16 +3816,11 @@ async function make_image(params, userSettings, resources) { return imageTool(fa
 async function edit_image(params, userSettings, resources) { return imageTool(true, params, userSettings, resources); }
 
 // ---------------------------------------------------------------------------
-// Browser bridge (browser_run, browser_tabs, browser_state, browser_act)
+// Browser Renegade (browser_run, browser_tabs, browser_state, browser_act)
 // ---------------------------------------------------------------------------
-// These functions reach OUT of the sandboxed plugin iframe to the companion
-// Chrome extension (extension/ folder of this repository), which the user loads
-// unpacked. The extension injects a content script into this very frame; we talk
-// to it with window.postMessage and it drives the tabs on our behalf. The
-// extension only answers trusted hosts (TypingMind); every request carries the
-// site policy from the plugin settings.
-// With no extension present the ping times out and we return install steps.
-
+// Browser Renegade injects a content script into trusted pages. The sandboxed
+// TypingMind plugin frame uses window.postMessage to send browser requests
+// with the site policy from the plugin settings.
 const BROWSER_PING_MS = 800;
 const BROWSER_CALL_MS = 20000;
 const BROWSER_OUT_MAX = 24000;
@@ -3853,11 +3848,8 @@ function browserBridgeCall(request, timeoutMs) {
 }
 
 const BROWSER_INSTALL_HINT =
-  "The Code Runner browser bridge extension is not responding, so tabs cannot be reached.\n" +
-  "One-time setup (Chrome/Chromium desktop):\n" +
-  "1. Get this plugin's repository and open chrome://extensions .\n" +
-  "2. Turn on \"Developer mode\" (top right), click \"Load unpacked\" and select the extension/ folder.\n" +
-  "3. Reload the TypingMind tab and try again. (TypingMind on a custom domain: add it on the extension's options page.)";
+  "Browser Renegade is not responding. Install Browser Renegade in the Chrome profile running TypingMind and reload the tab.\n" +
+  "Browser Renegade trusts typingmind.com by default. For a custom domain, add it under Settings > Advanced > Code Runner bridge > Trusted hosts.";
 
 function browserSettings(userSettings) {
   const s = (k) => String(userSettings && userSettings[k] != null ? userSettings[k] : "").trim();
@@ -3892,7 +3884,7 @@ async function browserCall(ctx, request, timeoutMs) {
   const pong = await browserBridgeCall({ op: "ping" }, BROWSER_PING_MS);
   if (!pong || !pong.ok) return { ok: false, error: BROWSER_INSTALL_HINT, setup: true };
   if (pong.nested) return { ok: false, error: "The browser tools only work from the plugin itself, not from content nested inside it." + (pong.frame ? " (Bridge saw frame depth " + pong.frame.depth + ", ancestor origins " + JSON.stringify(pong.frame.ancestors || []) + "; TypingMind runs plugins at depth 1.)" : ""), setup: true };
-  if (pong.trusted === false) return { ok: false, error: "The browser bridge does not trust this page (" + (pong.host || "unknown host") + "). Add it under \"Trusted hosts\" on the extension's options page (chrome://extensions -> Code Runner Browser Bridge -> Details -> Extension options).", setup: true };
+  if (pong.trusted === false) return { ok: false, error: "Browser Renegade does not trust this page (" + (pong.host || "unknown host") + "). Add it under \"Trusted hosts\" in Browser Renegade under Settings > Advanced > Code Runner bridge.", setup: true };
   const r = await browserBridgeCall({ ...request, policy: ctx.bs.policy, confirmRisky: ctx.bs.confirmRisky, highlight: request.highlight == null ? ctx.bs.highlight : request.highlight }, timeoutMs || BROWSER_CALL_MS);
   if (r && r.error === "__timeout") return { ok: false, error: "the extension did not answer in time. The page may be busy or still loading; try again, or reload the TypingMind tab." };
   return r || { ok: false, error: "no answer from the extension" };

@@ -19,7 +19,7 @@ Contents
 6. [REA](#6-rea-reverse-engineering)
 7. [The result guard](#7-the-result-guard)
 8. [Authentication](#8-authentication)
-9. [Browser bridge](#9-browser-bridge)
+9. [Browser Renegade](#9-browser-renegade)
 10. [Links for the user](#10-links-for-the-user)
 11. [Schedules](#11-schedules)
 12. [Failure and recovery](#12-failure-and-recovery)
@@ -39,7 +39,7 @@ at it). Inside it:
 | Process | Started by | Runs as (on Railway) | Purpose |
 |---|---|---|---|
 | `tini` | container entrypoint | root | PID 1, reaps zombies, forwards signals |
-| `node server/src/index.js` | `tini` | root | the whole server: HTTP, MCP, OAuth, bridge, links, scheduler |
+| `node server/src/index.js` | `tini` | root | the whole server: HTTP, MCP, OAuth, Browser Renegade, links, scheduler |
 | `crbox` (+ the program it execs) | `sandbox.js` `spawnInWorkspace()` | workspace uid | every piece of model-written code, the Python kernels, REA, and the file helper `wsfs.py` |
 | Python kernel (`py/kernel.py`) | `runner.js` `ensureKernel()` | workspace uid | one persistent interpreter per workspace |
 | REA (`rea mcp`) | `rea.js` `startChild()` | workspace uid | one reverse-engineering MCP server per workspace |
@@ -48,7 +48,7 @@ at it). Inside it:
 The container runs as root because `RAILWAY_RUN_UID=0` is set in the Dockerfile. Root is used for one thing:
 `crbox` switches each run to the workspace's own unix user before anything model-written executes.
 
-The Chrome extension (`extension/`) runs in the user's browser and connects out to the server over a WebSocket.
+Browser Renegade runs in the user's Chrome browser and opens an outbound WebSocket to the server.
 Nothing listens on the user's machine.
 
 Persistent state lives in the data directory: `DATA_DIR` if set, else `RAILWAY_VOLUME_MOUNT_PATH` (the mount
@@ -67,8 +67,8 @@ All routes are served by the single `http.createServer` handler in `index.js`, c
 | `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` | GET/POST | see [section 8](#8-authentication) | `mcp-auth.js` `handleAuthHttp()` | dynamic registration, consent form, tokens, revocation |
 | `/mcp` (and `/mcp/`) | POST only | key or token | `index.js` `handleMcp()` | MCP over Streamable HTTP, stateless |
 | `/health` | any | none | `index.js` | liveness plus capability summary, no secrets |
-| `/bridge` | WebSocket upgrade | device token in first message | `bridge.js` `attachBridge()` | the extension's link |
-| `/bridge/pair`, `/bridge/unpair` | POST, OPTIONS | pairing code / device token | `bridge.js` `handleBridgeHttp()` | pair and unpair a browser |
+| `/extension` | WebSocket upgrade | single-use pairing link or device proof | `renegade/core.mjs` | Browser Renegade connection |
+| `/renegade/pair`, `/renegade/devices`, `/renegade/devices/<id>` | POST, GET, DELETE respectively | same as `/mcp` | `index.js` `handleRenegade()` | issue a link, list devices or revoke one |
 | `/f/<token>/<name>` | GET, HEAD | signed token | `web.js` `handleWeb()` | a file, or a public share |
 | `/p/<token>/<name>` | GET, HEAD | signed token | `web.js` | interactive preview page |
 | `/w/<token>/`, `/w/<token>/upload` | GET/HEAD, POST | signed token | `web.js` | workspace page and upload |
@@ -129,10 +129,12 @@ index.js  http handler
    |        secrets = CODE_SECRETS + parseSecrets(X-Code-Secrets)   config.js
    |     new StreamableHTTPServerTransport({sessionIdGenerator: undefined})
    |
-   |   tools/list -> [...listTools(), ...reaListTools(ws, own names)]
+   |   tools/list -> Code Runner, REA and Browser Renegade tools
    |   tools/call -> name is a Code Runner tool?
    |        yes: guardedCall(ws, name, () => callTool(name, args, ctx))      guard.js -> tools.js
-   |        no (and REA available):
+   |        no, in the Browser Renegade catalogue:
+   |             guardedCall(ws, name, () => renegade.call(name, args, client))
+   |        otherwise (and REA available):
    |             guardedCall(ws, name==="rea_call" ? "rea:"+args.tool : name,
    |                         () => reaCallTool(ws, params, extra))           guard.js -> rea.js
    v
@@ -267,7 +269,7 @@ When the server is not root, every workspace uses the server's own uid and gid (
 | `DATA_DIR/.secret` | root | 0600 | `config.js` `serverSecret()` | HMAC key for link tokens; only created when neither `SERVER_SECRET` nor a key of 16+ characters exists |
 | `DATA_DIR/uids.json` | root | 0600 | `sessions.js` `uidFor()` | workspace id -> uid |
 | `DATA_DIR/mcp-tokens.json` | root | 0600 | `mcp-auth.js` `persistTokens()` | hashed OAuth tokens, client registrations, revocations |
-| `DATA_DIR/bridge.json` | root | 0600 | `bridge.js` `save()` | paired browser devices (token hashes), revoked device ids |
+| `DATA_DIR/renegade/devices.json` | root | 0600 | `renegade/devices.mjs` | paired browser metadata and revoked device IDs |
 | `DATA_DIR/ws/` | root | 0711 at creation | `Workspace` | parent of all workspaces |
 | `DATA_DIR/ws/<id>/` | workspace uid | 0700 (re-applied on every load) | `ensureDir()` | the workspace: cwd and `HOME` of the code |
 | `DATA_DIR/ws/<id>/.cr/` | workspace uid | as created by the code | kernel, prelude, helpers | runner state: `session.pkl`, `pyuser/` (pip), `npm/` (npm -g), `storage.json`, `tables/`, `duck.db`, `session.RData`, `rea/` |
@@ -440,7 +442,7 @@ node (root)
 - **Stops**: reading or writing another workspace's files (each is 0700 under its own uid); signalling or
   tracing other workspaces' processes and the root server; reading the server's `/proc/<pid>/environ` and other
   per-process files that the kernel restricts to the same uid; reading root-owned 0600 files such as
-  `uids.json`, `mcp-tokens.json`, `bridge.json`, `.secret` and job logs.
+  `uids.json`, `mcp-tokens.json`, `renegade/devices.json`, `.secret` and job logs.
 - **Applied**: `--gid <uid> --uid <uid>` in the outer crbox, root mode only (`command()`). `setgroups(0)`
   first, so no supplementary root groups remain.
 - **Probed**: `crbox --probe` forks a child that drops to 65534 and checks that `setuid(0)` then fails
@@ -770,7 +772,7 @@ What is **not** protected:
 - **Secrets are visible to the code by design.** Redaction ([5.6](#56-secrets-and-redaction)) only rewrites
   output; code that encodes a secret differently, or sends it over the network, defeats it.
 - **Identity headers are trusted.** Anyone holding the key (or an OAuth token) can name any `X-User-ID` and
-  `X-Workspace`, read any workspace and use any user's paired browser ([8.6](#86-the-trust-statement)).
+  `X-Workspace`, read any workspace and use any paired browser ([8.6](#86-the-trust-statement)).
 - **Links are bearer URLs.** Whoever has one has access until it expires; only share links are revocable.
 - **Things that run in the server process, outside the sandbox**: the TypeScript type check (`typecheck: true`,
   `runner.js` `typeErrors()`), import splitting with the TypeScript parser, preview rendering of file bytes
@@ -1210,7 +1212,7 @@ issued token passes even while its address is throttled.
 The source address (`getSourceIp()`) is the **last** `X-Forwarded-For` hop, the one the proxy in front of the
 server appended; earlier hops are whatever the client sent and would let it rotate addresses or lock out
 someone else. A connection from loopback (code in the sandbox, which did not come through the proxy) ignores the
-header. The bridge's pairing rate limit uses the same rule.
+header. Browser Renegade uses its own WebSocket address limits (see [section 9](#9-browser-renegade)).
 
 `MCP_TRUST_PROXY=1` lets the OAuth issuer URL follow `X-Forwarded-Proto` / `X-Forwarded-Host`; with
 `PUBLIC_URL` or `RAILWAY_PUBLIC_DOMAIN` set it is not needed.
@@ -1221,168 +1223,56 @@ header. The bridge's pairing rate limit uses the same rule.
 only the MCP client holds the key. Consequences:
 
 - Anyone with the key, or with any issued OAuth token, can act as any user: read and write any workspace,
-  start code there, use any user's paired browser.
+  start code there, use any paired browser.
 - OAuth tokens are not bound to a user. A connector that sends no `X-User-ID` (for example claude.ai) works in
   user `default`, workspace `main`, shared by every such connector.
 - For mutually distrusting users, run one deployment per user.
 
 ---
 
-## 9. Browser bridge
+## 9. Browser Renegade
 
-Server side `bridge.js`, browser side `extension/background.js` (service worker), `extension/options.js`
-(options page), `extension/content.js` (TypingMind relay), `extension/page-agent.js` (in-page agent).
+Code Runner embeds the Browser Renegade hub from `src/renegade/`. It uses the server secret for device
+credentials and stores device metadata under `DATA_DIR/renegade`.
 
-**Two ways to link a browser.** (a) *By key*, the normal way for a personal server: the extension reads
-`config.json` in its own folder (`server`, `key`) in `settings()` and sends `{ type: "hello", key, deviceId,
-name }`. The server compares the key with `linkKey()` in `bridge.js` (an HMAC of the access key with the label
-"code-runner browser link v1"; empty when the access key is shorter than 16 characters or `BRIDGE_LINK_KEY=off`)
-and admits the socket as a *shared* device (`user: "*"`, never written to `bridge.json`). `onlineFor(user)`
-returns a user's own paired devices first and otherwise the shared ones, so a key-linked browser answers for
-every user without a pairing of their own. There is nothing to redo after a redeploy or a browser restart; a
-4401 on this path does not set `remoteAuthRejected`, the extension keeps retrying and shows that the key was
-not accepted. (b) *By pairing code*, per user, described in the subsections below; it remains for servers with
-several people and takes precedence when both exist. What the key grants: presenting a browser to the server
-(and so receiving the actions and typed text meant for the user's browser). It does not grant control of the
-user's browser, of the server, or of any workspace.
+### 9.1 Pairing step by step
 
-### 9.1 Pairing, step by step
+1. Code Runner logs a shared pairing link on boot. Authenticated `POST /renegade/pair` uses the same
+   shared owner by default. If the request includes `X-User-ID`, the link belongs to that user.
+   Disconnected `browser_status` and legacy browser tools return a link for the calling MCP user.
+2. In Browser Renegade, open **Settings > Advanced > Agent access > Hub with pairing link** and paste
+   the link. The fragment is single-use and expires after ten minutes.
+3. Browser Renegade opens the `/extension` WebSocket and answers its challenge. The pairing response
+   gives the browser its device credential. Browser Renegade keeps that credential for subsequent
+   connections, when each side proves possession using a fresh challenge.
 
-1. The model calls a `browser_*` tool. `tools.js` `browserCall()` asks `bridgeStatus(user)` for connected
-   devices of that user. With none, it calls `createPairingCode(user)` and returns instructions with the server
-   URL and the code (`pairingHelp()`).
-2. `createPairingCode()`: 10 characters from a 32-letter alphabet without `I`, `O`, `0`, `1`, shown as
-   `ABCD-EFGH-JK`, valid 10 minutes, single use, bound to the user. Stored **in memory only**, as its SHA-256.
-   At most 5 open codes per user: a sixth replaces the oldest (every browser call without a linked browser asks
-   for a code, and that call must still get a usable answer). 10,000 open codes in total, then an error.
-3. The user enters the URL (origin only, `https:`, or `http:` on localhost / 127.0.0.1; `https://host#CODE` is
-   accepted) and the code on the options page and presses **Pair** (`options.js` `pair()`; refused while a link
-   already exists: unlink first).
-4. `POST /bridge/pair` `{code, name, version}`. The server (`handleBridgeHttp()`) requires either no `Origin` or
-   a `chrome-extension://<32 letters a-p>` origin, a body of at most 4 KB, and passes the rate limit
-   (10 attempts per minute per address, 120 per minute in total). It compares the hash of the code against every
-   open code in constant time without stopping early.
-5. On a match it creates a device `{deviceId (UUID), tokenHash, user, name, version, created, lastSeen}`, mints
-   its token, writes `bridge.json` (0600, fsync, atomic rename), deletes the code, and answers
-   `{deviceId, token, user}`. If the write fails, the pairing is rolled back.
-6. The extension (0.5.1; `options.js` accepts tokens of 43 to 900 characters of `[A-Za-z0-9_.-]`) stores
-   `{url, deviceId, token, user}` in `chrome.storage.local`, which `bootRemote()` restricts to trusted extension
-   contexts (content scripts cannot read it), and connects.
+### 9.2 Tool routing
 
-**Device tokens are self-validating** (`mintDeviceToken()`, `readDeviceToken()`), like OAuth tokens:
+The Code Runner tools `browser_state`, `browser_act`, `browser_run` and `browser_tabs` forward their existing
+request objects to the hub's internal `crb_request` tool. The hub returns the browser's response as JSON.
+Code Runner formats it, writes `save_to` results into the workspace and saves screenshot files. The hub
+omits `crb_*` tools from discovery. Code Runner also lists the hub's native tools, skips colliding names,
+and relays their progress through MCP. Both paths use the most recently connected device owned by the
+requesting user, then the most recently connected shared device if the user has no private connection.
+The tool list follows the same route. Code Runner hashes the workspace user ID for the device owner and
+tab-group identifier.
 
-```
-crd1.<base64url(JSON {d: deviceId, u: user, n: name, c: created, r: 9 random bytes})>.<base64url(HMAC-SHA256(D, body))>
-D = HMAC-SHA256(server secret, "code-runner bridge device v1")
-```
+Browser Renegade limits the sites the tools may access and enforces its script permissions and risky-action
+confirmation. The TypingMind plugin continues to use its in-page message protocol. Browser Renegade serves that
+protocol on its trusted hosts. It trusts `typingmind.com` by default. Add custom hosts under
+**Settings > Advanced > Code Runner bridge > Trusted hosts**.
 
-`credential()` first looks the device up in `bridge.json`. If the device is unknown (the file was wiped) and its
-id is not in `revoked`, a token with a valid signature whose `d` matches restores the pairing from the token's own
-fields and saves it. Since the server secret is derived from `MCP_API_KEY` when that is long enough
-([section 3](#signed-link-tokens)), pairings survive a redeploy without a volume; changing the key (or the secret)
-ends them all.
+### 9.3 Connection limits and revocation
 
-`bridge.json` holds token hashes and the `revoked` list of unlinked device ids (the newest 5,000). A damaged
-`bridge.json` makes `load()` throw ("refusing to discard paired devices") instead of starting with an empty list.
+The WebSocket accepts browser-extension origins or requests without an Origin header. On Railway, the hub
+uses `X-Real-IP` when present, with the rightmost `X-Forwarded-For` entry as a fallback. The hub accepts
+multiple devices. Reconnecting a device replaces its prior socket. Pending connections and pairing failures
+have per-address and global limits.
 
-### 9.2 The WebSocket protocol
-
-`wss://<server>/bridge`, no query string allowed, `Origin` must be absent or an extension origin, JSON text
-frames only, at most 32 MB per message, no compression.
-
-| Direction | Message | Notes |
-|---|---|---|
-| ext -> server | `{"type":"hello","deviceId":"…","token":"crd1.…","version":"0.5.1"}` | must be the first message, within 5 s |
-| server -> ext | `{"type":"ready","user":"alice"}` | credential verified in constant time |
-| server -> ext | `{"type":"req","id":"<uuid>","request":{"op":"page.state",…,"policy":{…},"confirmRisky":true,"highlight":true}}` | one per tool call |
-| ext -> server | `{"type":"res","id":"<uuid>","response":{"ok":true,…}}` | `response.ok` must be a boolean |
-| ext -> server | `{"type":"ping"}` | every 20 s |
-| server -> ext | `{"type":"pong"}` | |
-
-Close codes: **4401** "Pairing rejected, pair again" (bad hello, revoked device), **4400** invalid message,
-handshake timeout or "Device reconnected" (a second socket of the same device replaces the first).
-
-At most 16 sockets may wait for their hello at a time (each could buffer a large frame). A response id is only
-accepted on the socket the request went out on.
-
-### 9.3 Keepalive and reconnect
-
-- The extension pings every 20 s; this also keeps the MV3 service worker alive. The server drops a socket that
-  has been silent for 70 s.
-- On close (other than 4401) the extension reconnects with exponential backoff: `1 s × 2^min(failures, 6)`,
-  ±20 % jitter, capped at 60 s. A `chrome.alarms` alarm every minute restarts the link when the service worker
-  was suspended.
-- On 4401 the extension sets `remoteAuthRejected` and stops retrying; the user has to unlink and pair again.
-- With several connected devices of one user, the request goes to the one paired or answering most recently.
-  `lastSeen` is saved on each answer.
-
-### 9.4 How a browser_* call travels
-
-```
-model -> tools/call browser_state {mode:"elements"}
-  tools.js browser_state() -> browserCall(ctx, {op:"page.state", ...}, 45000)
-     adds policy {allow: BROWSER_ALLOW_SITES, block: BROWSER_BLOCK_SITES},
-          confirmRisky: BROWSER_CONFIRM, highlight: BROWSER_HIGHLIGHT
-  bridge.js bridgeCall(user, request, timeout) -> {"type":"req",...} over the user's newest socket
-     extension background.js handle(request, REMOTE_SOURCE)
-        local switches and lists applied (9.5)
-        chrome.tabs / chrome.scripting (page-agent.js, isolated world) / chrome.debugger (CDP input, screenshots, scripts)
-     {"type":"res","id":...,"response":{ok:true,...}}
-  tools.js formats the snapshot, redacts secrets, caps text at 24,000 characters (or max_chars)
-  -> guard.js -> client
-```
-
-Timeouts per call: 20 s by default, `browser_tabs` 30 s, `browser_state` 45 s, `browser_run` its own timeout
-plus 5 s (max 120 s), `browser_act` 60 s plus waits plus 15 s per action. Screenshots are saved into the
-workspace and returned inline when small enough.
-
-### 9.5 Controls the server cannot override
-
-Applied in `background.js` `handle()` for requests that come over the remote link (`REMOTE_SOURCE`, an object
-only the socket callback holds, so no page message can claim it):
-
-- **Master switch** (`Remote link enabled`): off refuses every remote request (`code: "offline"`), and the link
-  disconnects.
-- **Site lists**: the extension's blocked sites are added to the server's; the server's and the extension's
-  allow lists must both permit the host when non-empty. Remote access is limited to `http:` and `https:` pages.
-  Lists are checked before a tab is read or touched, for navigation targets, after redirects, and for history
-  steps (a step onto a blocked site is undone).
-- **Risky-action confirmation**: the guard is on if the extension's switch is on **or** the server asks for it
-  (`s.remoteConfirmRisky !== false || req.confirmRisky !== false`). The server can turn it on but not off.
-  Held are clicks and Enter/Space presses whose element, form or text suggests buying, paying, deleting,
-  sending, publishing or a password form. The model releases a held action by repeating it with
-  `confirm: true`; that relies on the model asking the user, there is no browser dialog.
-- **Script switch** (`Allow running scripts`): off refuses `browser_run` (`code: "scripts-disabled"`). Scripts
-  are not covered by the risky-action guard.
-- **Chat page hosts**: tabs on these hosts are skipped when choosing a default tab. This list grants nothing.
-
-The paired server can read and operate allowed tabs, including signed-in pages. Site lists constrain the
-selected tab and navigation; they are not a firewall: a page or a script can still make requests elsewhere.
-
-### 9.6 The TypingMind relay, and its weakness
-
-The extension still serves the original plugin: `content.js` is injected into every frame of every page
-(`all_frames`, `match_origin_as_fallback`), relays `{__crbReq, id, request}` messages a frame posts to itself to
-the service worker, and posts the answer back. The service worker answers only when the tab's top-level page is
-on a trusted host (default `typingmind.com`, `*.typingmind.com`) and the request came from a frame at depth 1 or
-deeper (not from the page itself).
-
-**Known weakness**: TypingMind wraps its plugin frame in sandboxed frames, so the plugin cannot be told apart from
-content nested inside it. **Any frame inside a trusted TypingMind page can use the bridge**: rendered previews and
-charts, other plugins' HTML output. On this path the site policy and `confirmRisky` come from the request
-itself, and the extension's remote-link lists and switches do not apply (they are checked only for
-`REMOTE_SOURCE`). Turning the remote link off does not affect the relay.
-
-### 9.7 Revocation
-
-- From the server: `manage_files` action `unlink_browser` (`revokeDevices(user)`) deletes all devices of that
-  user, adds their ids to `revoked`, closes their sockets with 4401 and deletes their open codes.
-- From the extension: **Unlink** calls `POST /bridge/unpair {deviceId, token}` (`removeDevice()`, which also
-  records the id in `revoked`), then forgets the local credential. If the server cannot be reached, local access
-  stops anyway but the server-side device remains.
-- The `revoked` list is what keeps an unlinked device's still-valid signed token from restoring itself. It is
-  stored in `bridge.json`, so **without a volume a redeploy forgets it** and an unlinked browser that still holds
-  its token could reconnect. Changing the key (or `SERVER_SECRET`) is the revocation that survives everything.
+Use authenticated `GET /renegade/devices` to view devices and `DELETE /renegade/devices/<id>` to revoke one.
+Browser Renegade's **Unlink** action also records revocation when the server is reachable. Revoked devices
+close with 4403. The device store needs a persistent volume to keep ownership and revocations across redeploys.
+Devices registered before ownership was recorded count as shared. A device whose record is lost must pair again.
 
 ---
 
@@ -1476,19 +1366,19 @@ While a scheduled Python run is going, a chat Python run is refused as busy.
 
 | What breaks | What happens automatically | What the operator must do |
 |---|---|---|
-| **Server restart or redeploy, with a volume** | `SIGTERM`: scheduler stops, running jobs are killed (state `killed`), every Python kernel saves its variables to `.cr/session.pkl`, REA processes are stopped; all within 8 s, then exit. After start: variables are restored on the next Python run (unpicklable ones are listed), jobs are recovered from `tmp/<id>/jobs` (ones still marked `running`, e.g. after a hard kill, show as `failed` and interrupted with their saved log), OAuth tokens, client registrations and revocations load from `mcp-tokens.json`, pairings and revoked device ids from `bridge.json` and the extension reconnects within about a minute, links stay valid, schedules continue. Lost: open pairing codes, OAuth auth codes, lockout counters, REA processes (restarted on demand), the secret redaction bank (rebuilt as secrets are sent again). | Nothing. A run that needed more than the shutdown window is gone; rerun it. |
-| **Redeploy without a volume** | Everything under `/data` is in the container and starts empty. **Still working** (with `MCP_API_KEY` of 16+ characters and unchanged): OAuth tokens of the signed `crt1.` format (admitted by signature and written back), browser pairings (restored from the `crd1.` token on the extension's next hello), `f`/`p`/`w` links as tokens (the server secret is derived from the key, unless `SERVER_SECRET` is set, which also survives). **Lost**: every workspace's files (so file and preview links answer "no longer exists"), Python sessions and package installs (`.cr/pyuser`, `.cr/npm`), job logs and job history, the run history, schedules, share-link metadata (so every public share stops working), the uid map (`uids.json`, rebuilt from scratch on the empty volume), the revocation lists (`revoked` tokens and `revokedBefore`, revoked device ids: revoked signed tokens and unlinked browsers are accepted again), OAuth client registrations (re-adopted on the next authorize), older opaque OAuth tokens, `.secret` if it was the secret source. Background: before tokens were signed, exactly this case stalled a LibreChat turn: the wiped store made the client's token fail with 401 before any tool ran. | Attach a volume at `/data`. If revocations mattered, change `MCP_API_KEY` (ends all tokens, pairings and links). If the key is shorter than 16 characters and no `SERVER_SECRET` is set, also all links and pairings are lost. |
+| **Server restart or redeploy, with a volume** | `SIGTERM`: scheduler stops, running jobs are killed (state `killed`), every Python kernel saves its variables to `.cr/session.pkl`, REA processes are stopped; all within 8 s, then exit. After start: variables are restored on the next Python run (unpicklable ones are listed), jobs are recovered from `tmp/<id>/jobs` (ones still marked `running`, e.g. after a hard kill, show as `failed` and interrupted with their saved log), OAuth tokens, client registrations and revocations load from `mcp-tokens.json`, pairings and revoked device ids from `renegade/devices.json` and the extension reconnects within about a minute, links stay valid, schedules continue. Lost: unused pairing links, OAuth auth codes, lockout counters, REA processes (restarted on demand), the secret redaction bank (rebuilt as secrets are sent again). | Nothing. A run that needed more than the shutdown window is gone; rerun it. |
+| **Redeploy without a volume** | Everything under `/data` is in the container and starts empty. **Still working** (with `MCP_API_KEY` of 16+ characters and unchanged): OAuth tokens of the signed `crt1.` format (admitted by signature and written back), `f`/`p`/`w` links as tokens (the server secret is derived from the key, unless `SERVER_SECRET` is set, which also survives). **Lost**: every workspace's files (so file and preview links answer "no longer exists"), Python sessions and package installs (`.cr/pyuser`, `.cr/npm`), job logs and job history, the run history, schedules, share-link metadata (so every public share stops working), the uid map (`uids.json`, rebuilt from scratch on the empty volume), the revocation lists (`revoked` tokens and `revokedBefore`, device ownership and revocations: revoked signed OAuth tokens are accepted again and browsers must pair again), OAuth client registrations (re-adopted on the next authorize), older opaque OAuth tokens, `.secret` if it was the secret source. Background: before tokens were signed, exactly this case stalled a LibreChat turn: the wiped store made the client's token fail with 401 before any tool ran. | Attach a volume at `/data`. If revocations mattered, change `MCP_API_KEY` (ends all tokens, pairings and links). If the key is shorter than 16 characters and no `SERVER_SECRET` is set, also all links and pairings are lost. |
 | **Python kernel crash** | The pending run fails with `Python kernel stopped (…). Variables were lost; the next run starts a fresh kernel.`; the next run starts a fresh kernel and says so. | Nothing; look at the run's output for the cause (often memory). |
 | **Python run timeout** | Interrupt (`KeyboardInterrupt`); if the run has not ended 3 s later, the kernel is killed and variables are lost. State `timeout`, exit 124. | Nothing. Raise `timeout` per call (up to `MAX_TIMEOUT_S`) or use `background: true`. |
 | **Kernel does not start** | After 15 s the start is abandoned, the run fails. | Check the log; usually the sandbox or Python installation. |
 | **REA crash** | Logged as `rea: process of workspace … exited (…)` with stderr; the call in flight fails with `REA call failed: … REA stderr: …`; the next call starts a new process. | Nothing, unless it repeats (then read REA's stderr in the log). |
 | **REA fails to start** | `REA could not start: …` with stderr (initialise timeout 90 s). If it happened while loading the catalogue, `rea_find` reports REA as unavailable and the load is retried at most once a minute. If the command itself is missing, the REA tools are not listed at all and `/health` says `"rea": false`. | Fix `REA_COMMAND` / the image (`WITH_REA=1`), restart. |
-| **Extension offline (paired, browser closed)** | The browser tool answers with **a new pairing code** (because `bridgeStatus()` counts only connected devices, see [section 15](#15-known-discrepancies)); from the sixth call on, each new code replaces the oldest open one. | Tell the user to open Chrome; the extension reconnects within a minute. Do not re-pair. |
-| **Key changed (`MCP_API_KEY`)** | Every issued token, every device token and (when the secret is derived from the key) every link stops working; `auth refused 401` lines appear for connectors still using old tokens. | Reconnect OAuth clients, update Bearer clients, unlink and re-pair browsers. |
-| **Pairing revoked or rejected** | The socket closes with 4401; the extension stops retrying and shows "Pairing rejected, pair again". | User: Unlink, then pair with a new code. |
+| **Browser Renegade offline (browser closed)** | Browser tools can return a pairing link while the device is disconnected. | For an existing pairing, open the browser and wait for its connection. |
+| **Key changed (`MCP_API_KEY`)** | Issued MCP credentials stop working. If the server secret changes too, device credentials and signed links stop working. | Reconnect MCP clients and pair browsers again if the server secret changed. |
+| **Pairing revoked or rejected** | The hub closes a revoked connection with 4403, a bad hello with 4401, or an invalid or expired pairing attempt with 4402. | Pair with a fresh link. |
 | **Sandbox unavailable at startup** | `refuse: true`. Every code run and every server-side file operation (links, uploads, previews) fails with `Sandbox unavailable: <reason> Code execution is refused. …`. `/health` returns 503, so a new Railway deployment fails its health check (120 s) and does not go live. Startup log: `sandbox: off {...}` and `sandbox note: Sandbox unavailable: …`. | Fix the reason given (missing gcc/crbox, root without setuid, `CODE_NETWORK=off` without seccomp, a host with no Landlock in user mode). `SANDBOX=off` only for local testing. |
 | **Damaged `uids.json`** | On the first workspace load after a restart, `loadUids()` throws; every MCP request and link fails with 500 `internal error` (`request failed:` in the log). Nothing is reassigned. | Restore it from a backup, or rebuild it from the owners of the directories: `{"<id>": <uid of DATA_DIR/ws/<id>>, ...}` (e.g. `stat -c '"%n": %u' /data/ws/*` and edit to JSON with the bare ids). Never start with an empty map while workspaces exist. |
-| **Damaged `bridge.json`** | `load()` throws at startup (`attachBridge`), the server does not start. | Restore or fix the file; deleting it unpairs every browser. |
+| **Damaged `renegade/devices.json`** | The hub logs the file error, closes device connections with 4500 and reports HTTP 500 for device management. | Restore the file from a backup to preserve revocations. |
 | **Damaged `mcp-tokens.json`** | Logged (`failed to read token store`), the server starts with an empty store; signed tokens are admitted again by signature. Revocations in the file are lost. | Nothing for working clients; restore the file if revocations mattered, or change the key. |
 | **Full disk** | Writes fail where they happen: metadata (`saveMeta`) and new workspaces throw (500), `wsfs.write` fails (tool errors, guard notes "could not be saved"), job logs stop silently, the token store logs `failed to persist` and continues in memory, pairing answers 500 and is rolled back, saving Python variables fails (they are lost on stop). | Free space: `manage_files` `clear` per workspace, and on the volume the never-cleaned `DATA_DIR/tmp/<id>/jobs/*.log` (and any `run-*` folder left behind by a server that died mid-run). Enlarge the volume (measured: 50 GB attached). |
 | **Oversized result** | The guard keeps 60,000 characters (head and tail), saves the full text to `results/…txt`, leaves out media over 1 MB; REA results over 20,000 characters go to `rea/…json`. Log: `(cut from …B)`. | Nothing; lower `RESULT_MAX_CHARS` if a client still stalls. |
@@ -1568,7 +1458,6 @@ preview limit 15 MB.
 | `BROWSER_BLOCK_SITES` | | config.js | server block list |
 | `BROWSER_CONFIRM` | on | config.js | ask the extension to hold risky actions (it may hold them anyway) |
 | `BROWSER_HIGHLIGHT` | on | config.js | draw element numbers on the page |
-| `BRIDGE_TRUST_LOCAL_XFF` | off (`1`) | bridge.js | tests only: honour `X-Forwarded-For` from loopback |
 
 ### REA
 
@@ -1650,7 +1539,7 @@ restart. REA discovers engines itself; check with `rea_find` and a test call.
 | `runner.test.mjs` | Python namespace, expressions, await, stdin, tracebacks, native and subprocess output, matplotlib, interrupt and timeout, reset, idle save/restore, output cap, JS return/await/storage, shared files, TypeScript stripping and type errors, bash, SQLite, C, jobs and wait budget, kill, busy refusal, redaction (encoded forms, split chunks, logs), streaming, file diffs, offsets, hard-interrupt fallback, job/quota limits, durable logs and recovery, DuckDB, R, other runtimes, lambdas, symlinked job logs, Node imports | runtimes that are not installed; matplotlib if missing. `SANDBOX_TEST_STUB=1` runs it against a stub without isolation (which, unlike the real sandbox, does pass extra fds) |
 | `guard.test.mjs` | small results unchanged except `structuredContent`, long text cut and saved, image budget, broken results, the ceiling | none (uses the real sandbox for `wsfs`) |
 | `mcp-auth.test.mjs` | Bearer and `X-API-Key`, 401 with resource metadata, Basic on either side, key refused in the query, metadata documents, full DCR + PKCE flow, redirect mismatch, wrong verifier burns the code, client_credentials, lockout with tokens still passing, revocation, persistence without secrets, a token surviving a wiped store while a revoked one stays revoked, rotation | none |
-| `bridge.test.mjs` | one-time pairing with hashes on disk, expiry, five open codes per user (a sixth replaces the oldest), concurrent redemption, bad hello (4401), offline/round trip/ping/timeout, device priority, foreign response ids, revoke, unpair, per-IP and global rate limits, origin and body limits, reload of persisted devices, a pairing surviving a wiped `bridge.json` while an unlinked device stays out, hello timeout, oversized frames, malformed state fails closed, 70 s silence, HTTPS rules in the extension, policy intersection, remote authority, local switches | none |
+| `renegade.test.mjs` | Authenticated management, upgrade routing, pairing, native tools, progress, per-user tab groups, legacy formatting and workspace files, and revocation | Code Runner subprocess and fake extension |
 | `e2e.test.mjs` | the real server over Streamable HTTP: `/health`, refusal without key, tool list, persistent Python across requests with redaction, no server environment visible, per-user workspaces, a long run becoming a job, working links and upload page, planted symlink not served, status/schedule/pairing answers | none (REA off) |
 | `rea.test.mjs` | compact tool list, `rea_find`, `rea_call` on a workspace file, huge result saved to a file, one REA process per user, `REA_TOOLS=full` without output schemas, `REA=0` | **all, when no local REA runtime is found** at `~/.local/share/rea/runtime` or `REA_TEST_RUNTIME` |
 | `legacy.test.mjs` | previews, languages, notebook from `implementation.js` | the remote C test unless `NET_TESTS=1` |
@@ -1667,18 +1556,15 @@ and most runner/e2e tests fail; that is the fail-closed rule working.
 Places where the code still differs from its own comments, the README or the tool descriptions, or behaves in a
 way a reader would not expect. The code is what runs.
 
-1. **Offline browsers get a new pairing code.** `bridgeStatus()` lists only connected devices, so
-   `browserCall()` treats a paired-but-offline browser as unpaired and hands out a fresh pairing code. Its own
-   "paired but not connected" message is reached only if the socket drops between the status check and the
-   call, and the "paired, but the browser is not connected" text of `manage_files status` can never appear.
-   (Since a sixth open code replaces the oldest, this no longer ends in an error.)
+1. **Offline browsers get a pairing link.** Opening a browser that has already paired restores its connection.
+   The tool setup text also gives a link for users who are pairing for the first time.
 2. **Lockout length.** The README says the wait grows "up to 30 seconds"; the exponent is capped at 4, so the
    longest wait is 16 s, while the 429 response says `Retry-After: 30`.
 3. **Landlock ABI use.** The measured hosts offer ABI 6 or 7; `crbox` uses only filesystem rights up to ABI 5,
    and neither Landlock's network rules nor its IPC scoping (abstract unix sockets, signals).
 4. **Remote R label.** R without a local `Rscript` runs on Wandbox, but the note appended by `execute()` says
    "Compiler Explorer", because R is not in `WB_LANGS`.
-5. **Client cancellation.** `ctx.signal` is handed to every tool, but only REA calls use it; a cancelled
+5. **Client cancellation.** `ctx.signal` is handed to every tool. REA and Browser Renegade use it. A cancelled
    `run_code` keeps running.
 6. **Job logs outside the quota.** `DATA_DIR/tmp/<id>/jobs/*.log` (up to 5 MB each) and `*.json` are never
    deleted, are not counted by the quota, and are not touched by `manage_files clear`. (`run-*` scratch folders
@@ -1695,8 +1581,7 @@ way a reader would not expect. The code is what runs.
     arguments through, so a client can send them.
 11. **Secret precedence.** `SERVER_SECRET` (16+ characters) wins over the key-derived server secret; only
     without it is the secret derived from `MCP_API_KEY`.
-12. **Revocations without a volume.** Signed OAuth and device tokens survive a lost store, but the revocation
-    lists (`revoked`, `revokedBefore`, revoked device ids) live in the same files, so losing the store also
-    re-admits revoked tokens and unlinked devices (the code comments say so).
+12. **Revocations without a volume.** Signed OAuth tokens survive a lost store. Losing its revocation list
+    re-admits revoked OAuth tokens. Browser Renegade requires a registered device record to connect.
 13. **`RLIMIT_AS`.** There is none and the code gives no reason; the reason in [4.5](#45-layer-rlimits) is an
     inference.

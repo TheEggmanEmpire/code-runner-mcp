@@ -1,7 +1,7 @@
 # Code Runner MCP server
 
 The Code Runner plugin as a remote MCP server: the AI runs code in a sandboxed workspace on your server, shows
-you the results, and can operate your own browser tabs through the companion Chrome extension. One Docker
+you the results, and can operate your own browser tabs through Browser Renegade. One Docker
 container, built from this repository's root, made for Railway. Clients: LibreChat, Hermes Agent, and anything
 else that speaks MCP over Streamable HTTP.
 
@@ -18,12 +18,13 @@ How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md)
 | Nothing runs between chat turns | `schedule` runs code every N minutes or daily |
 | Compiled languages only remotely, without files | C and C++ locally with the workspace; R, Go, Rust, Java as build options; the rest still remotely |
 | Files shown through data URLs in the chat | Signed links: downloads, interactive preview pages, revocable public shares, an upload page |
-| The extension answers the TypingMind page | The extension keeps a paired, outbound link to this server |
+| Browser Renegade answers the TypingMind page | Browser Renegade keeps a paired, outbound link to this server |
 
 ## Tools
 
 `run_code`, `job`, `schedule`, `serve_file`, `preview_file`, `manage_files`, `make_image`, `edit_image`,
-`browser_state`, `browser_act`, `browser_run`, `browser_tabs`.
+`browser_state`, `browser_act`, `browser_run`, `browser_tabs`, `browser_status`, and the native
+Browser Renegade tools advertised by the connected browser.
 
 ## Deploy on Railway
 
@@ -58,7 +59,6 @@ How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md)
 | `WORKSPACE_QUOTA_MB` / `MAX_FILE_MB` | 2048 / 512 | Size of a workspace and of one file |
 | `MAX_JOBS` / `MAX_PROCS` | 4 / 256 | Concurrent runs and processes per workspace |
 | `BROWSER_ALLOW_SITES` / `BROWSER_BLOCK_SITES` | - | Sites the browser tools may touch (the extension has its own lists as well) |
-| `BRIDGE_LINK_KEY` | on | `off` refuses browsers linked by config file; only per-user pairing codes work then |
 | `BROWSER_CONFIRM` | on | Hold buy/pay/delete/send clicks for the user's approval |
 | `RESULT_MAX_CHARS` / `RESULT_IMAGE_MAX_KB` | 60000 / 1024 | Budget of one tool result. Longer text is saved under `results/` in the workspace and shortened; larger images are left out with a note |
 | `CALL_CEILING_S` | 600 | A tool call that has not answered by then returns an error instead of hanging |
@@ -164,26 +164,33 @@ Attachments in a chat do not reach an MCP server. Ask the AI for the upload page
 workspace. `serve_file` and `preview_file` return links you can open directly; a `share` link is public and
 can be revoked.
 
-## Link your browser
+## Link Browser Renegade
 
-1. Load the `extension/` folder of this repository in Chrome (`chrome://extensions`, Developer mode, Load unpacked).
-2. Put a `config.json` next to its `manifest.json` with the server address and the link key, then reload the
-   extension:
+1. Install Browser Renegade in the Chrome profile you want the agent to use.
+2. For a private device, use the link from `browser_status` or a browser tool while disconnected.
+   You can also send `POST /renegade/pair` with the same `X-User-ID` as your MCP client.
+   For a shared fallback device, use the link from the server log or send `POST /renegade/pair` without that header.
+3. In Browser Renegade, open **Settings > Advanced > Agent access > Hub with pairing link** and paste the
+   entire link. Use the HTTPS address of the server for remote pairing.
 
-   ```json
-   { "server": "https://<domain>", "key": "<link key>" }
-   ```
+The browser reconnects whenever it runs. Keep the server secret stable across redeploys
+(`SERVER_SECRET` if set, otherwise the secret derived from `MCP_API_KEY`). Keep `DATA_DIR/renegade`
+on the persistent volume so the server retains its paired devices and revocations.
 
-   The link key is derived from the access key; `extension/README.md` has the one-line command that prints it.
+Each user gets the tools of their most recently connected private browser. A user without a private
+connection can use the most recently connected shared browser. MCP calls carry a tab-group identifier
+derived from the user's `X-User-ID`. Browser Renegade enforces its own site policy,
+script permissions and confirmations. The Code Runner TypingMind plugin uses Browser Renegade's in-page
+integration. For custom TypingMind hosts use **Settings > Advanced > Code Runner bridge > Trusted hosts**.
+Browser Renegade trusts `typingmind.com` by default.
 
-That is all: the extension connects by itself whenever Chrome runs, and the browser tools work at once. No
-pairing code, nothing to repeat after a redeploy. A browser linked this way serves every user of the server who
-has no browser of their own paired; set `BRIDGE_LINK_KEY=off` to allow only per-user pairing, which works through
-a one-time code the AI shows (see `extension/README.md`).
+The browser management routes use the same authentication as `/mcp`.
 
-The extension connects out to the server; nothing listens on your machine. Its own allowed/blocked site lists,
-the confirmation of risky actions and the switch for running scripts are enforced in the extension and cannot be
-changed by the server. Details: [`extension/README.md`](../extension/README.md).
+| Method and path | Result |
+|---|---|
+| `POST /renegade/pair` | Link and expiry as `{link, expiresAt}`. Omit `X-User-ID` to pair a shared device. |
+| `GET /renegade/devices` | Registered devices, opaque owner IDs (`*` for shared devices), and connection status |
+| `DELETE /renegade/devices/<id>` | Revoke a device and close its active connection |
 
 ## Security
 
@@ -202,8 +209,8 @@ What the server runs is written by a model, so it is treated as hostile.
 - **Files**: the server reads and writes workspace files as the workspace's own user, so a symlink planted by
   the code cannot make it serve or overwrite anything else. Served files carry a sandboxing
   Content-Security-Policy.
-- **Browser**: pairing uses a one-time code; the device token is stored hashed; site lists and confirmations
-  are enforced in the extension.
+- **Browser**: pairing links are single-use and expire after ten minutes. Device credentials are derived from the server
+  secret and device ID. Browser Renegade enforces site lists and confirmations.
 
 Limits you should know:
 
@@ -233,3 +240,16 @@ npm test
 
 `src/legacy.js` loads the plugin's `implementation.js` to reuse its preview pages, remote compilers, notebook
 export and image routes, so those stay identical in both versions.
+
+
+### Sync Browser Renegade modules
+
+From the Code Runner repository root, with `LLM_browser` checked out alongside it:
+
+```sh
+source=../LLM_browser/mcp-server
+for module in auth core devices locks network pairing protocol settings websocket; do
+  { printf '// Vendored from LLM_browser/mcp-server/%s.mjs.\n' "$module"; cat "$source/$module.mjs"; } \
+    > "server/src/renegade/$module.mjs"
+done
+```

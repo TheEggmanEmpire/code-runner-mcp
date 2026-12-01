@@ -47,27 +47,12 @@ Steps that depend on third-party services report `WARN` instead of `FAIL` when t
 
 See `worker/README.md` for a local `wrangler dev` check of the proxy and store.
 
-### Browser bridge (real Chrome, loads the companion extension)
+### Browser Renegade
 
-Loads `extension/` unpacked into headless Chromium and drives `browser_run` / `browser_tabs`
-from a sandboxed iframe (like TypingMind), proving the postMessage↔extension bridge reaches the
-sandboxed frame and that scripts run in the page, capture console, and return values.
+`cd server && npm test` runs the Code Runner MCP tests. The Browser Renegade test starts Code Runner,
+pairs a WebSocket stand-in and verifies native tools and the legacy `browser_state` tool over MCP,
+including workspace saves and screenshots.
 
-```sh
-node test/run-browser-e2e.js
-CHROME=/path/to/chrome node test/run-browser-e2e.js
-```
-
-Needs a Chrome/Chromium that supports unpacked extensions in `--headless=new` (Chrome 130+).
-
-### Browser tools (companion extension)
-
-```sh
-node test/run-browser-e2e.js        # needs Chrome for Testing / Chromium (Playwright's is found automatically)
-```
-
-Loads a copy of `extension/` (trusting 127.0.0.1) and drives `browser_tabs`, `browser_run`, `browser_state` and
-`browser_act` from a sandboxed iframe against `test/fixture.html`: an untrusted host refused, the numbered boxes
-drawn on the live page, the numbered snapshot, typing, dropdowns, clicks, key combos, the risky-action guard,
-scrolling, Markdown reading, navigation, screenshots and `save_to` into `/workspace`, and the site allow/block lists.
-
+For the real TypingMind plugin, install Browser Renegade and reload the TypingMind tab. Add custom
+TypingMind hosts under **Browser Renegade > Settings > Advanced > Code Runner bridge > Trusted hosts**.
+Browser Renegade trusts `typingmind.com` by default.
