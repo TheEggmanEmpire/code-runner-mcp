@@ -46,14 +46,29 @@ export function createHubCore({
   let cachedJson = JSON.stringify(cachedTools);
   let closing;
 
-  function routedPeer(user) {
+  function routeFor(user) {
+    let registered;
+    if (multiUser && user !== '*') {
+      try {
+        registered = new Set(deviceStore.list().filter(device => device.user === user).map(device => device.id));
+      } catch (error) {
+        // A failed lookup cannot prove that the user is eligible for the shared browser.
+        return { error };
+      }
+    }
     let owned;
     let shared;
     for (const peer of peers.values()) {
-      if (peer.user === user) owned = peer;
+      if (peer.user === user && registered?.has(peer.deviceId)) owned = peer;
       if (peer.user === '*') shared = peer;
     }
-    return owned ?? shared;
+    return registered?.size ? { peer: owned, privateDeviceOffline: !owned } : { peer: shared };
+  }
+
+  function toolsFor(user, { peer, privateDeviceOffline, error }) {
+    if (error) throw error;
+    const cached = privateDeviceOffline || (peer && peer.user !== '*') ? privateTools.get(user) ?? [] : cachedTools;
+    return listTools(peer?.tools ?? cached);
   }
 
   function updateTools(peer, tools) {
@@ -81,12 +96,31 @@ export function createHubCore({
     return pairing.issue(publicUrl ?? `http://localhost:${localPort()}`, reuse, multiUser ? user : '*');
   }
 
-  function pairingInstructions(link) {
-    return `To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: ${link} (valid for 10 minutes).`;
+  function pairingInstructions(link, privateDeviceOffline) {
+    const intro = privateDeviceOffline ? 'Your browser is offline. Open Chrome or pair again with this link. ' : '';
+    return `${intro}To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: ${link} (valid for 10 minutes).`;
   }
 
-  function disconnectedError(user) {
-    return toolError(publicMode && !routedPeer(user) ? pairingInstructions(issuePairing({ user }).link) : DISCONNECTED);
+  function disconnectedError(user, { peer, privateDeviceOffline, error } = routeFor(user)) {
+    if (error) return toolError(error.message);
+    return toolError((publicMode || privateDeviceOffline) && !peer
+      ? pairingInstructions(issuePairing({ user }).link, privateDeviceOffline) : DISCONNECTED);
+  }
+
+  function statusFor(user, route) {
+    const { peer, privateDeviceOffline } = route;
+    const status = {
+      extensionConnected: Boolean(peer),
+      extensionVersion: peer?.version ?? null,
+      serverVersion: SERVER_VERSION,
+      tools: toolsFor(user, route).length,
+    };
+    if (privateDeviceOffline) status.privateDeviceOffline = true;
+    if ((publicMode || privateDeviceOffline) && !peer) {
+      const { link, expiresAt } = issuePairing({ user });
+      status.pairing = { link, expiresAt };
+    }
+    return status;
   }
 
   function disconnect(peer) {
@@ -310,8 +344,7 @@ export function createHubCore({
   const backend = {
     // listTools hides internal crb_ tools. The host can still call them directly.
     list({ user = '*' } = {}) {
-      const peer = routedPeer(user);
-      return listTools(peer?.tools ?? privateTools.get(peer?.user ?? user) ?? cachedTools);
+      return toolsFor(user, routeFor(user));
     },
     issuePairing,
     devices: () => deviceStore.list().map(device => ({
@@ -319,33 +352,24 @@ export function createHubCore({
     })),
     revoke: revokeDevice,
     status({ user = '*' } = {}) {
-      const peer = routedPeer(user);
-      const status = {
-        extensionConnected: Boolean(peer),
-        extensionVersion: peer?.version ?? null,
-        serverVersion: SERVER_VERSION,
-        tools: backend.list({ user }).length,
-      };
-      if (publicMode && !peer) {
-        const { link, expiresAt } = issuePairing({ user });
-        status.pairing = { link, expiresAt };
-      }
-      return status;
+      return statusFor(user, routeFor(user));
     },
     async call(name, args, {
       clientName = 'Browser Renegade client', clientId: scope = clientId, signal, onProgress, timeoutMs = toolTimeoutMs(name),
       user = '*',
     } = {}) {
       if (signal?.aborted) return;
+      let route = routeFor(user);
+      if (route.error) return toolError(route.error.message);
       if (name === 'browser_status') {
-        const status = backend.status({ user });
+        const status = statusFor(user, route);
         const content = [{ type: 'text', text: JSON.stringify(status) }];
-        if (status.pairing) content.push({ type: 'text', text: pairingInstructions(status.pairing.link) });
+        if (status.pairing) content.push({ type: 'text', text: pairingInstructions(status.pairing.link, route.privateDeviceOffline) });
         return { content, isError: false };
       }
-      let peer = routedPeer(user);
-      while (peer && !checkDevice(peer)) peer = routedPeer(user);
-      if (!peer) return disconnectedError(user);
+      while (route.peer && !checkDevice(route.peer)) route = routeFor(user);
+      const { peer } = route;
+      if (!peer) return disconnectedError(user, route);
       const id = randomUUID();
       return new Promise(resolve => {
         const timer = setTimeout(() => {

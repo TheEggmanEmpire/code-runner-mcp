@@ -1253,8 +1253,9 @@ request objects to the hub's internal `crb_request` tool. The hub returns the br
 Code Runner formats it, writes `save_to` results into the workspace and saves screenshot files. The hub
 omits `crb_*` tools from discovery. Code Runner also lists the hub's native tools, skips colliding names,
 and relays their progress through MCP. Both paths use the most recently connected device owned by the
-requesting user, then the most recently connected shared device if the user has no private connection.
-The tool list follows the same route. Code Runner hashes the workspace user ID for the device owner and
+requesting user. Shared fallback applies only to users without a non-revoked private device registration.
+If all the user's private devices are offline, calls return a user-bound pairing link and the tool list
+uses that user's cached private tools. Code Runner hashes the workspace user ID for the device owner and
 tab-group identifier.
 
 Browser Renegade limits the sites the tools may access and enforces its script permissions and risky-action

@@ -177,8 +177,10 @@ The browser reconnects whenever it runs. Keep the server secret stable across re
 (`SERVER_SECRET` if set, otherwise the secret derived from `MCP_API_KEY`). Keep `DATA_DIR/renegade`
 on the persistent volume so the server retains its paired devices and revocations.
 
-Each user gets the tools of their most recently connected private browser. A user without a private
-connection can use the most recently connected shared browser. MCP calls carry a tab-group identifier
+Each user gets the tools of their most recently connected private browser. If all their registered private
+browsers are offline, the tools ask them to open Chrome or pair again. Shared browsers serve users who
+have no active private device registration. Revoking a user's last private device restores shared fallback.
+MCP calls carry a tab-group identifier
 derived from the user's `X-User-ID`. Browser Renegade enforces its own site policy,
 script permissions and confirmations. The Code Runner TypingMind plugin uses Browser Renegade's in-page
 integration. For custom TypingMind hosts use **Settings > Advanced > Code Runner bridge > Trusted hosts**.

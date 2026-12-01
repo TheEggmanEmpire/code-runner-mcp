@@ -725,14 +725,16 @@ async function omniroute(args, ctx) {
 // ---------------------------------------------------------------------------
 // Browser tools (through Browser Renegade)
 // ---------------------------------------------------------------------------
-function pairingHelp(browser, user) {
+function pairingHelp(browser, user, { privateDeviceOffline }) {
   const { link } = browser.issuePairing({ user, reuse: false });
-  return { ok: false, setup: true, error: "Browser Renegade is disconnected. To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: " + link + " (valid for 10 minutes)." };
+  const intro = privateDeviceOffline ? "Your browser is offline. Open Chrome or pair again with this link." : "Browser Renegade is disconnected.";
+  return { ok: false, setup: true, error: intro + " To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: " + link + " (valid for 10 minutes)." };
 }
 
 async function browserCall(ctx, request, timeoutMs) {
   const { browser, browserClientId: user } = ctx;
-  if (!browser.status({ user }).extensionConnected) return pairingHelp(browser, user);
+  const status = browser.status({ user });
+  if (!status.extensionConnected) return pairingHelp(browser, user, status);
   const policy = { allow: config.browserAllow, block: config.browserBlock };
   const result = await browser.call("crb_request", {
     request: { ...request, policy, confirmRisky: config.browserConfirm, highlight: request.highlight == null ? config.browserHighlight : request.highlight },
@@ -740,7 +742,8 @@ async function browserCall(ctx, request, timeoutMs) {
   const body = result?.content?.find((item) => item.type === "text")?.text;
   const timeoutError = "the extension did not answer in time. The page may be busy or still loading; try again";
   if (result?.isError) {
-    if (!browser.status({ user }).extensionConnected) return pairingHelp(browser, user);
+    const current = browser.status({ user });
+    if (!current.extensionConnected) return pairingHelp(browser, user, current);
     return { ok: false, error: body?.startsWith("The crb_request tool call timed out") ? timeoutError : body || "no answer from the extension" };
   }
   if (!body) return { ok: false, error: "no answer from the extension" };

@@ -276,7 +276,8 @@ test("MCP users pair independently and use the shared browser only when they hav
   await nativeCall(star, "star_read", privateStar);
 
   const shared = await request("/renegade/pair", "POST").then(res => res.json());
-  await connect(shared.link, "shared_read").then(browser => nativeCall(carol, "shared_read", browser));
+  const sharedBrowser = await connect(shared.link, "shared_read");
+  await nativeCall(carol, "shared_read", sharedBrowser);
   assert.deepEqual(await visible(alice), ["alice_read"]);
   assert.deepEqual(await visible(bob), ["bob_read"]);
   assert.deepEqual(await visible(carol), ["shared_read"]);
@@ -287,4 +288,24 @@ test("MCP users pair independently and use the shared browser only when they hav
   assert.notEqual(byId.get(a.id).user, byId.get(b.id).user);
   assert.notEqual(byId.get(privateStar.id).user, "*");
   assert.ok(devices.devices.some(device => device.user === "*"));
+
+  const closed = once(a.socket, "close");
+  a.socket.close();
+  await closed;
+  const statusText = (await alice.callTool({ name: "browser_status" })).content[0].text;
+  const offline = JSON.parse(statusText.split("\n", 1)[0]);
+  assert.equal(offline.extensionConnected, false);
+  assert.match(statusText, /Your browser is offline\. Open Chrome or pair again/);
+  assert.deepEqual(await visible(alice), ["alice_read"]);
+  const nativeOffline = await alice.callTool({ name: "alice_read" });
+  assert.equal(nativeOffline.isError, true);
+  assert.ok(nativeOffline.content[0].text.includes(offline.pairing.link));
+  const legacyOffline = (await alice.callTool({ name: "browser_tabs" })).content[0].text;
+  assert.match(legacyOffline, /Your browser is offline\. Open Chrome or pair again/);
+  const aliceLink = await fetch(base + "/renegade/pair", { method: "POST", headers: { ...bearer, "X-User-ID": "alice" } }).then(res => res.json());
+  assert.ok(legacyOffline.includes(aliceLink.link));
+
+  assert.equal((await request("/renegade/devices/" + a.id, "DELETE")).status, 200);
+  assert.deepEqual(await visible(alice), ["shared_read"]);
+  await nativeCall(alice, "shared_read", sharedBrowser);
 });
