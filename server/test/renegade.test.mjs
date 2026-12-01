@@ -105,9 +105,9 @@ test("pairing and device hello enable MCP browser tools, progress and per-user t
   }
   const offline = await first.callTool({ name: "browser_status" });
   assert.match(offline.content[0].text, linkPattern);
-  assert.match(offline.content[0].text, /Hub with pairing link/);
+  assert.match(offline.content[0].text, /Settings > Advanced > Agent access > Server with pairing link/);
   const legacyOffline = await first.callTool({ name: "browser_state" });
-  assert.match(legacyOffline.content[0].text, /Hub with pairing link/);
+  assert.match(legacyOffline.content[0].text, /Settings > Advanced > Agent access > Server with pairing link/);
   const legacyLink = legacyOffline.content[0].text.match(linkPattern)?.[0];
   assert.ok(legacyLink);
   const nextLegacy = await first.callTool({ name: "browser_state" });

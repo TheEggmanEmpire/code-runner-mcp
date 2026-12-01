@@ -170,7 +170,7 @@ can be revoked.
 2. For a private device, use the link from `browser_status` or a browser tool while disconnected.
    You can also send `POST /renegade/pair` with the same `X-User-ID` as your MCP client.
    For a shared fallback device, use the link from the server log or send `POST /renegade/pair` without that header.
-3. In Browser Renegade, open **Settings > Advanced > Agent access > Hub with pairing link** and paste the
+3. In Browser Renegade, open **Settings > Advanced > Agent access > Server with pairing link** and paste the
    entire link. Use the HTTPS address of the server for remote pairing.
 
 The browser reconnects whenever it runs. Keep the server secret stable across redeploys

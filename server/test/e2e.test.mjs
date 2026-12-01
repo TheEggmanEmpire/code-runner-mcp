@@ -168,7 +168,7 @@ test("status, schedule and browser pairing answer sensibly", async () => {
   assert.match(textOf(r), /ran/);
   r = await call(c, "schedule", { action: "delete", name: "beat" });
   r = await call(c, "browser_tabs", { action: "list" });
-  assert.match(textOf(r), /Hub with pairing link/);
+  assert.match(textOf(r), /Settings > Advanced > Agent access > Server with pairing link/);
 });
 
 // Runs last: everything above has left real state in the data directory.

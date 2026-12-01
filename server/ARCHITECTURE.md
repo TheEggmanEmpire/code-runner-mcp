@@ -1232,7 +1232,7 @@ only the MCP client holds the key. Consequences:
 
 ## 9. Browser Renegade
 
-Code Runner embeds the Browser Renegade hub from `src/renegade/`. It uses the server secret for device
+Code Runner embeds the Browser Renegade server from `src/renegade/`. It uses the server secret for device
 credentials and stores device metadata under `DATA_DIR/renegade`.
 
 ### 9.1 Pairing step by step
@@ -1240,7 +1240,7 @@ credentials and stores device metadata under `DATA_DIR/renegade`.
 1. Code Runner logs a shared pairing link on boot. Authenticated `POST /renegade/pair` uses the same
    shared owner by default. If the request includes `X-User-ID`, the link belongs to that user.
    Disconnected `browser_status` and legacy browser tools return a link for the calling MCP user.
-2. In Browser Renegade, open **Settings > Advanced > Agent access > Hub with pairing link** and paste
+2. In Browser Renegade, open **Settings > Advanced > Agent access > Server with pairing link** and paste
    the link. The fragment is single-use and expires after ten minutes.
 3. Browser Renegade opens the `/extension` WebSocket and answers its challenge. The pairing response
    gives the browser its device credential. Browser Renegade keeps that credential for subsequent
@@ -1249,9 +1249,9 @@ credentials and stores device metadata under `DATA_DIR/renegade`.
 ### 9.2 Tool routing
 
 The Code Runner tools `browser_state`, `browser_act`, `browser_run` and `browser_tabs` forward their existing
-request objects to the hub's internal `crb_request` tool. The hub returns the browser's response as JSON.
-Code Runner formats it, writes `save_to` results into the workspace and saves screenshot files. The hub
-omits `crb_*` tools from discovery. Code Runner also lists the hub's native tools, skips colliding names,
+request objects to the server's internal `crb_request` tool. The server returns the browser's response as JSON.
+Code Runner formats it, writes `save_to` results into the workspace and saves screenshot files. The server
+omits `crb_*` tools from discovery. Code Runner also lists the server's native tools, skips colliding names,
 and relays their progress through MCP. Both paths use the most recently connected device owned by the
 requesting user. Shared fallback applies only to users without a non-revoked private device registration.
 If all the user's private devices are offline, calls return a user-bound pairing link and the tool list
@@ -1265,8 +1265,8 @@ protocol on its trusted hosts. It trusts `typingmind.com` by default. Add custom
 
 ### 9.3 Connection limits and revocation
 
-The WebSocket accepts browser-extension origins or requests without an Origin header. On Railway, the hub
-uses `X-Real-IP` when present, with the rightmost `X-Forwarded-For` entry as a fallback. The hub accepts
+The WebSocket accepts browser-extension origins or requests without an Origin header. On Railway, the embedded server
+uses `X-Real-IP` when present, with the rightmost `X-Forwarded-For` entry as a fallback. The server accepts
 multiple devices. Reconnecting a device replaces its prior socket. Pending connections and pairing failures
 have per-address and global limits.
 
@@ -1376,10 +1376,10 @@ While a scheduled Python run is going, a chat Python run is refused as busy.
 | **REA fails to start** | `REA could not start: …` with stderr (initialise timeout 90 s). If it happened while loading the catalogue, `rea_find` reports REA as unavailable and the load is retried at most once a minute. If the command itself is missing, the REA tools are not listed at all and `/health` says `"rea": false`. | Fix `REA_COMMAND` / the image (`WITH_REA=1`), restart. |
 | **Browser Renegade offline (browser closed)** | Browser tools can return a pairing link while the device is disconnected. | For an existing pairing, open the browser and wait for its connection. |
 | **Key changed (`MCP_API_KEY`)** | Issued MCP credentials stop working. If the server secret changes too, device credentials and signed links stop working. | Reconnect MCP clients and pair browsers again if the server secret changed. |
-| **Pairing revoked or rejected** | The hub closes a revoked connection with 4403, a bad hello with 4401, or an invalid or expired pairing attempt with 4402. | Pair with a fresh link. |
+| **Pairing revoked or rejected** | The server closes a revoked connection with 4403, a bad hello with 4401, or an invalid or expired pairing attempt with 4402. | Pair with a fresh link. |
 | **Sandbox unavailable at startup** | `refuse: true`. Every code run and every server-side file operation (links, uploads, previews) fails with `Sandbox unavailable: <reason> Code execution is refused. …`. `/health` returns 503, so a new Railway deployment fails its health check (120 s) and does not go live. Startup log: `sandbox: off {...}` and `sandbox note: Sandbox unavailable: …`. | Fix the reason given (missing gcc/crbox, root without setuid, `CODE_NETWORK=off` without seccomp, a host with no Landlock in user mode). `SANDBOX=off` only for local testing. |
 | **Damaged `uids.json`** | On the first workspace load after a restart, `loadUids()` throws; every MCP request and link fails with 500 `internal error` (`request failed:` in the log). Nothing is reassigned. | Restore it from a backup, or rebuild it from the owners of the directories: `{"<id>": <uid of DATA_DIR/ws/<id>>, ...}` (e.g. `stat -c '"%n": %u' /data/ws/*` and edit to JSON with the bare ids). Never start with an empty map while workspaces exist. |
-| **Damaged `renegade/devices.json`** | The hub logs the file error, closes device connections with 4500 and reports HTTP 500 for device management. | Restore the file from a backup to preserve revocations. |
+| **Damaged `renegade/devices.json`** | The server logs the file error, closes device connections with 4500 and reports HTTP 500 for device management. | Restore the file from a backup to preserve revocations. |
 | **Damaged `mcp-tokens.json`** | Logged (`failed to read token store`), the server starts with an empty store; signed tokens are admitted again by signature. Revocations in the file are lost. | Nothing for working clients; restore the file if revocations mattered, or change the key. |
 | **Full disk** | Writes fail where they happen: metadata (`saveMeta`) and new workspaces throw (500), `wsfs.write` fails (tool errors, guard notes "could not be saved"), job logs stop silently, the token store logs `failed to persist` and continues in memory, pairing answers 500 and is rolled back, saving Python variables fails (they are lost on stop). | Free space: `manage_files` `clear` per workspace, and on the volume the never-cleaned `DATA_DIR/tmp/<id>/jobs/*.log` (and any `run-*` folder left behind by a server that died mid-run). Enlarge the volume (measured: 50 GB attached). |
 | **Oversized result** | The guard keeps 60,000 characters (head and tail), saves the full text to `results/…txt`, leaves out media over 1 MB; REA results over 20,000 characters go to `rea/…json`. Log: `(cut from …B)`. | Nothing; lower `RESULT_MAX_CHARS` if a client still stalls. |

@@ -304,7 +304,7 @@ The same tools also run as a remote MCP server, built from this repository's `Do
 real Python, Node.js, bash and compilers in a sandboxed workspace per user, variables that stay alive between
 calls, background jobs, scheduled runs, links for downloads, previews and uploads, and [REA](https://github.com/morluto/rea).
 The server also offers the four browser tools and the native Browser Renegade tools. Paste the link from the server log
-or `browser_status` into **Browser Renegade > Settings > Advanced > Agent access > Hub with pairing link**.
+or `browser_status` into **Browser Renegade > Settings > Advanced > Agent access > Server with pairing link**.
 [Server setup and security notes](server/README.md)
 
 ### Development

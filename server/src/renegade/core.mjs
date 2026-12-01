@@ -98,7 +98,7 @@ export function createHubCore({
 
   function pairingInstructions(link, privateDeviceOffline) {
     const intro = privateDeviceOffline ? 'Your browser is offline. Open Chrome or pair again with this link. ' : '';
-    return `${intro}To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: ${link} (valid for 10 minutes).`;
+    return `${intro}To link a browser, open Browser Renegade > Settings > Advanced > Agent access > Server with pairing link and paste: ${link} (valid for 10 minutes).`;
   }
 
   function disconnectedError(user, { peer, privateDeviceOffline, error } = routeFor(user)) {
@@ -183,7 +183,7 @@ export function createHubCore({
       pairLimit = 100;
       if (!warnedAboutProxy) {
         warnedAboutProxy = true;
-        log('Proxy headers were received with trust disabled. The hub uses the socket address with raised per-address limits. Use --trust-proxy behind a trusted proxy.');
+        log('Proxy headers were received with trust disabled. The server uses the socket address with raised per-address limits. Use --trust-proxy behind a trusted proxy.');
       }
     }
     return { address, socketLimit, pairLimit };

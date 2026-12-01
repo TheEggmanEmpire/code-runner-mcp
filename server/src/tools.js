@@ -728,7 +728,7 @@ async function omniroute(args, ctx) {
 function pairingHelp(browser, user, { privateDeviceOffline }) {
   const { link } = browser.issuePairing({ user, reuse: false });
   const intro = privateDeviceOffline ? "Your browser is offline. Open Chrome or pair again with this link." : "Browser Renegade is disconnected.";
-  return { ok: false, setup: true, error: intro + " To link a browser, open Browser Renegade > Settings > Advanced > Agent access, choose Hub with pairing link, and paste: " + link + " (valid for 10 minutes)." };
+  return { ok: false, setup: true, error: intro + " To link a browser, open Browser Renegade > Settings > Advanced > Agent access > Server with pairing link and paste: " + link + " (valid for 10 minutes)." };
 }
 
 async function browserCall(ctx, request, timeoutMs) {
